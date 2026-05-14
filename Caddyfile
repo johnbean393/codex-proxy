@@ -1,0 +1,87 @@
+{$CODEX_PROXY_DOMAIN} {
+    handle /healthz {
+        respond "ok" 200
+    }
+
+    handle /admin* {
+        reverse_proxy app:8000
+    }
+
+    handle /internal/* {
+        respond 404
+    }
+
+    handle /v1/* {
+        forward_auth app:8000 {
+            uri /internal/verify
+            copy_headers {
+                X-User-Id
+                X-User-Name
+            }
+        }
+
+        uri strip_prefix /v1
+        uri replace / /backend-api/codex/ 1
+        reverse_proxy https://chatgpt.com {
+            header_up Host chatgpt.com
+            header_up -X-Proxy-Token
+
+            transport http {
+                versions 1.1 2
+                read_timeout 10m
+                write_timeout 10m
+            }
+
+            flush_interval -1
+        }
+    }
+
+    handle /oauth/* {
+        forward_auth app:8000 {
+            uri /internal/verify
+            copy_headers {
+                X-User-Id
+                X-User-Name
+            }
+        }
+
+        uri strip_prefix /oauth
+        uri replace / /oauth/ 1
+        reverse_proxy https://auth.openai.com {
+            header_up Host auth.openai.com
+            header_up -X-Proxy-Token
+
+            transport http {
+                versions 1.1 2
+                read_timeout 2m
+                write_timeout 2m
+            }
+        }
+    }
+
+    handle /api/* {
+        forward_auth app:8000 {
+            uri /internal/verify
+            copy_headers {
+                X-User-Id
+                X-User-Name
+            }
+        }
+
+        uri strip_prefix /api
+        reverse_proxy https://api.openai.com {
+            header_up Host api.openai.com
+            header_up -X-Proxy-Token
+
+            transport http {
+                versions 1.1 2
+                read_timeout 10m
+                write_timeout 10m
+            }
+
+            flush_interval -1
+        }
+    }
+
+    respond 403
+}

@@ -1,0 +1,28 @@
+services:
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      - CODEX_PROXY_DOMAIN=${CODEX_PROXY_DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - app
+
+  app:
+    build: ./app
+    restart: unless-stopped
+    environment:
+      - CODEX_PROXY_TOKEN=${CODEX_PROXY_TOKEN}
+    volumes:
+      - app_data:/data
+
+volumes:
+  caddy_data:
+  caddy_config:
+  app_data:
