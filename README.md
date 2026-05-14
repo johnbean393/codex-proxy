@@ -57,7 +57,7 @@ codex-proxy.pattonlai.com  →  <ECS_PUBLIC_IP>
 SSH into the instance and run:
 
 ```bash
-git clone https://github.com/pattontechnology/codex-proxy.git ~/codex-proxy
+git clone https://github.com/johnbean393/codex-proxy.git ~/codex-proxy
 cd ~/codex-proxy
 bash setup.sh codex-proxy.pattonlai.com
 ```
@@ -132,6 +132,56 @@ codex
 ```bash
 python3 main.py --reset
 ```
+
+## Sharing the Proxy with a Friend
+
+If you've already deployed the proxy, onboarding someone else takes two steps — they don't need their own server.
+
+### Step 1: Create a token for them (admin)
+
+1. Go to `https://<your-domain>/admin` and log in
+2. Click **Add User**, enter a name (e.g. `alice`)
+3. Copy the generated token and send it to your friend securely
+
+### Step 2: Connect to the proxy (friend)
+
+1. Clone the repo (only the client script and `requirements.txt` are needed):
+
+```bash
+git clone https://github.com/johnbean393/codex-proxy.git
+cd codex-proxy
+pip install -r requirements.txt
+```
+
+2. Set the proxy token in your shell profile (`~/.zshrc` or `~/.bashrc`):
+
+```bash
+export CODEX_PROXY_TOKEN="<the-token-you-were-given>"
+```
+
+3. Activate proxy mode:
+
+```bash
+python3 main.py --location CN
+```
+
+4. Use Codex normally — all traffic now routes through the proxy.
+
+To switch back to direct OpenAI access:
+
+```bash
+python3 main.py --reset
+```
+
+### What friends do NOT need
+
+- **No VPS or server setup** — they use your existing deployment
+- **No admin account** — just the proxy token
+- **No changes to their OpenAI auth** — the proxy only gates relay access; their normal OpenAI credentials are forwarded transparently
+
+### Managing users
+
+From the `/admin` dashboard you can disable, re-enable, regenerate, or delete any user's token, and view per-user request stats.
 
 ## How It Works
 

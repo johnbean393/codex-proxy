@@ -25,7 +25,7 @@ sudo usermod -aG docker "$USER"
 echo "==> Cloning codex-proxy repo"
 cd ~
 if [ ! -d codex-proxy ]; then
-    git clone https://github.com/pattontechnmology/codex-proxy.git codex-proxy
+    git clone https://github.com/johnbean393/codex-proxy.git codex-proxy
 fi
 cd codex-proxy
 

@@ -1,5 +1,11 @@
 .env
+.env.*
+!.env.example
 *.backup-*
 __pycache__/
 *.pyc
 *.db
+*.pem
+*.key
+.wrangler/
+node_modules/
