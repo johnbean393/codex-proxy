@@ -1,3 +1,4 @@
+import json
 import os
 import secrets
 from contextlib import asynccontextmanager
@@ -6,10 +7,109 @@ from datetime import datetime, timedelta, timezone
 import bcrypt as _bcrypt
 from fastapi import FastAPI, Request, HTTPException, Form
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from starlette.types import ASGIApp, Scope, Receive, Send
 
 from database import get_db, init_db, migrate_initial_token
 
 INITIAL_TOKEN = os.environ.get("CODEX_PROXY_TOKEN", "")
+
+
+class WebSocketAuthMiddleware:
+    """
+    Intercepts WebSocket upgrade requests to /internal/verify and responds
+    with a plain HTTP response (via the ASGI WebSocket Denial Response
+    extension) so that Caddy's forward_auth sees a normal 200/403 instead
+    of a WebSocket handshake.
+    """
+
+    def __init__(self, app: ASGIApp):
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send):
+        if scope["type"] == "websocket" and scope["path"].startswith(
+            "/internal/verify"
+        ):
+            await self._handle(scope, receive, send)
+        else:
+            await self.app(scope, receive, send)
+
+    async def _handle(self, scope: Scope, receive: Receive, send: Send):
+        # Wait for the WebSocket connect event before responding.
+        while True:
+            msg = await receive()
+            if msg["type"] == "websocket.connect":
+                break
+
+        token = None
+        forwarded_uri = ""
+        forwarded_method = "WEBSOCKET"
+        for name, value in scope.get("headers", []):
+            if name == b"x-proxy-token":
+                token = value.decode()
+            elif name == b"x-forwarded-uri":
+                forwarded_uri = value.decode()
+            elif name == b"x-forwarded-method":
+                forwarded_method = value.decode()
+
+        if not token:
+            await self._respond(send, 403, {"error": "missing token"})
+            return
+
+        db = await get_db()
+        try:
+            cursor = await db.execute(
+                "SELECT id, name FROM users WHERE token = ? AND is_active = 1",
+                (token,),
+            )
+            user = await cursor.fetchone()
+            if not user:
+                await self._respond(send, 403, {"error": "invalid token"})
+                return
+
+            await db.execute(
+                "INSERT INTO request_log (user_id, path, method) VALUES (?, ?, ?)",
+                (user["id"], forwarded_uri, forwarded_method),
+            )
+            await db.commit()
+        finally:
+            await db.close()
+
+        await self._respond(
+            send,
+            200,
+            {"ok": True},
+            {
+                "x-user-id": str(user["id"]),
+                "x-user-name": user["name"],
+            },
+        )
+
+    @staticmethod
+    async def _respond(
+        send: Send,
+        status: int,
+        body: dict,
+        extra_headers: dict[str, str] | None = None,
+    ):
+        headers: list[tuple[bytes, bytes]] = [
+            (b"content-type", b"application/json"),
+        ]
+        for k, v in (extra_headers or {}).items():
+            headers.append((k.encode(), v.encode()))
+
+        await send(
+            {
+                "type": "websocket.http.response.start",
+                "status": status,
+                "headers": headers,
+            }
+        )
+        await send(
+            {
+                "type": "websocket.http.response.body",
+                "body": json.dumps(body).encode(),
+            }
+        )
 
 
 @asynccontextmanager
@@ -19,7 +119,8 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(lifespan=lifespan)
+fastapi_app = FastAPI(lifespan=lifespan)
+app = WebSocketAuthMiddleware(fastapi_app)
 
 
 # ---------------------------------------------------------------------------
@@ -68,11 +169,11 @@ async def require_admin(request: Request):
 # Forward auth endpoint (called by Caddy)
 # ---------------------------------------------------------------------------
 
-@app.get("/internal/verify")
-@app.post("/internal/verify")
-@app.put("/internal/verify")
-@app.delete("/internal/verify")
-@app.patch("/internal/verify")
+@fastapi_app.get("/internal/verify")
+@fastapi_app.post("/internal/verify")
+@fastapi_app.put("/internal/verify")
+@fastapi_app.delete("/internal/verify")
+@fastapi_app.patch("/internal/verify")
 async def verify_token(request: Request):
     token = request.headers.get("X-Proxy-Token")
     if not token:
@@ -109,14 +210,14 @@ async def verify_token(request: Request):
 # Admin setup (first-use)
 # ---------------------------------------------------------------------------
 
-@app.get("/admin/setup", response_class=HTMLResponse)
+@fastapi_app.get("/admin/setup", response_class=HTMLResponse)
 async def setup_page(request: Request):
     if await is_setup_complete():
         return RedirectResponse("/admin/", status_code=302)
     return get_setup_html()
 
 
-@app.post("/admin/setup")
+@fastapi_app.post("/admin/setup")
 async def setup_submit(username: str = Form(...), password: str = Form(...)):
     if await is_setup_complete():
         return RedirectResponse("/admin/", status_code=302)
@@ -142,12 +243,12 @@ async def setup_submit(username: str = Form(...), password: str = Form(...)):
 # Admin login
 # ---------------------------------------------------------------------------
 
-@app.get("/admin/login", response_class=HTMLResponse)
+@fastapi_app.get("/admin/login", response_class=HTMLResponse)
 async def login_page():
     return get_login_html()
 
 
-@app.post("/admin/login")
+@fastapi_app.post("/admin/login")
 async def login_submit(username: str = Form(...), password: str = Form(...)):
     db = await get_db()
     try:
@@ -165,7 +266,7 @@ async def login_submit(username: str = Form(...), password: str = Form(...)):
     return response
 
 
-@app.post("/admin/logout")
+@fastapi_app.post("/admin/logout")
 async def logout(request: Request):
     session_token = request.cookies.get(SESSION_COOKIE)
     _sessions.pop(session_token, None)
@@ -178,7 +279,7 @@ async def logout(request: Request):
 # Admin credentials update
 # ---------------------------------------------------------------------------
 
-@app.post("/admin/api/credentials")
+@fastapi_app.post("/admin/api/credentials")
 async def update_credentials(request: Request):
     await require_admin(request)
     body = await request.json()
@@ -206,7 +307,7 @@ async def update_credentials(request: Request):
 # Admin API: Users CRUD
 # ---------------------------------------------------------------------------
 
-@app.get("/admin/api/users")
+@fastapi_app.get("/admin/api/users")
 async def list_users(request: Request):
     await require_admin(request)
     db = await get_db()
@@ -241,7 +342,7 @@ async def list_users(request: Request):
         await db.close()
 
 
-@app.post("/admin/api/users")
+@fastapi_app.post("/admin/api/users")
 async def create_user(request: Request):
     await require_admin(request)
     body = await request.json()
@@ -274,7 +375,7 @@ async def create_user(request: Request):
         await db.close()
 
 
-@app.delete("/admin/api/users/{user_id}")
+@fastapi_app.delete("/admin/api/users/{user_id}")
 async def delete_user(user_id: int, request: Request):
     await require_admin(request)
     db = await get_db()
@@ -287,7 +388,7 @@ async def delete_user(user_id: int, request: Request):
         await db.close()
 
 
-@app.post("/admin/api/users/{user_id}/toggle")
+@fastapi_app.post("/admin/api/users/{user_id}/toggle")
 async def toggle_user(user_id: int, request: Request):
     await require_admin(request)
     db = await get_db()
@@ -301,7 +402,7 @@ async def toggle_user(user_id: int, request: Request):
         await db.close()
 
 
-@app.post("/admin/api/users/{user_id}/regenerate")
+@fastapi_app.post("/admin/api/users/{user_id}/regenerate")
 async def regenerate_token(user_id: int, request: Request):
     await require_admin(request)
     new_token = secrets.token_hex(32)
@@ -318,7 +419,7 @@ async def regenerate_token(user_id: int, request: Request):
 # Admin API: Stats
 # ---------------------------------------------------------------------------
 
-@app.get("/admin/api/stats")
+@fastapi_app.get("/admin/api/stats")
 async def get_stats(request: Request):
     await require_admin(request)
     db = await get_db()
@@ -357,8 +458,8 @@ async def get_stats(request: Request):
 # Admin dashboard (serves the SPA HTML)
 # ---------------------------------------------------------------------------
 
-@app.get("/admin/", response_class=HTMLResponse)
-@app.get("/admin", response_class=HTMLResponse)
+@fastapi_app.get("/admin/", response_class=HTMLResponse)
+@fastapi_app.get("/admin", response_class=HTMLResponse)
 async def admin_dashboard(request: Request):
     if not await is_setup_complete():
         return RedirectResponse("/admin/setup", status_code=302)

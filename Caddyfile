@@ -11,6 +11,29 @@
         respond 404
     }
 
+    handle /v1/realtime* {
+        forward_auth app:8000 {
+            uri /internal/verify
+            copy_headers {
+                X-User-Id
+                X-User-Name
+            }
+        }
+
+        reverse_proxy https://api.openai.com {
+            header_up Host api.openai.com
+            header_up -X-Proxy-Token
+
+            transport http {
+                versions 1.1 2
+                read_timeout 30m
+                write_timeout 30m
+            }
+
+            flush_interval -1
+        }
+    }
+
     handle /v1/* {
         forward_auth app:8000 {
             uri /internal/verify
